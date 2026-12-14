@@ -202,7 +202,8 @@ function quizEnd(){const pct=Math.round(Qs.got/Qs.poss*100),sc9=Math.round(Math.
 
 /* ---------- backend (Google Apps Script + Gemini, free tier) ---------- */
 async function api(action,data){if(!CFG.api.startsWith('https://'))throw{code:'setup',message:'Backend URL not set'};
- const r=await fetch(CFG.api,{method:'POST',body:JSON.stringify({action,...data})});const j=await r.json();
+ const ctl=new AbortController();const tm=setTimeout(()=>ctl.abort(),45000);
+let r;try{r=await fetch(CFG.api,{method:'POST',body:JSON.stringify({action,...data}),signal:ctl.signal})}catch(e){throw{code:e.name==='AbortError'?'timed out':'network error'}}finally{clearTimeout(tm)};const j=await r.json();
  if(j.error)throw{code:j.error==='rate_limited'?'rate_limited':'error',message:j.error};return j}
 const wait=ms=>new Promise(r=>setTimeout(r,ms));
 if(CFG.api.startsWith('https://'))sample=async(inp,o)=>{const go=()=>api('ask',{prompt:inp,tier:o&&o.modelTier});
