@@ -221,7 +221,13 @@ let r;try{r=await fetch(CFG.api,{method:'POST',body:JSON.stringify({action,...da
  if(j.error)throw{code:j.error==='rate_limited'?'rate_limited':'error',message:j.error};return j}
 const wait=ms=>new Promise(r=>setTimeout(r,ms));
 if(CFG.api.startsWith('https://'))sample=async(inp,o)=>{const go=()=>api('ask',{prompt:inp,tier:o&&o.modelTier});
- try{return await go()}catch(e){if(e.code!=='rate_limited')throw e;$('#cstat').textContent='Busy – retrying in a few seconds…';await wait(9000);return go()}};
+ /* overloaded AI model: retry quietly after 2, 4 and 8 s. Rate limit: retry once after 9 s. */
+ const busyAI=e=>/high demand|overloaded|unavailable|try again later|\b503\b/i.test(e.message||'');let limited=false;
+ for(let i=0;;){try{return await go()}catch(e){
+  if(e.code==='rate_limited'&&!limited){limited=true;$('#cstat').textContent='Busy – retrying in a few seconds…';await wait(9000)}
+  else if(busyAI(e)&&i<3){$('#cstat').textContent='The AI is busy – retrying ('+(i+1)+' of 3)…';await wait([2000,4000,8000][i++])}
+  else if(busyAI(e))throw{code:'busy',message:'Google\'s AI is overloaded right now, wait a minute'};
+  else throw e}}};
 async function save(r){try{await api('save',{record:{...r,name:me()}});return true}catch(e){return false}}
 let resRows=[];
 async function loadRes(){const code=$('#code').value.trim();if(!code){$('#rows').innerHTML='<tr><td colspan="6" class="mute">Enter the ABM code to see results.</td></tr>';return}
