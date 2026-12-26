@@ -42,6 +42,7 @@ nav{display:flex;gap:0}nav button{border-width:0 0 3px;border-color:transparent;
 textarea{width:100%;min-height:72px;padding:10px;border:1.5px solid var(--ink);background:var(--bg);resize:vertical;font-size:16px}
 #mic{background:var(--y);color:#111;border-color:#111;font-weight:700;width:96px}#mic[data-on=true]{background:#111;color:var(--y)}
 .row{display:flex;flex-wrap:wrap;gap:10px;align-items:center;margin-top:10px}
+.lev{display:inline-block;width:120px;height:10px;background:var(--plane)}.lev b{display:block;height:100%;width:0;background:var(--ok)}
 label.ck{display:flex;gap:6px;align-items:center;font-size:14px}
 .aud{display:flex;flex-direction:column;gap:8px;max-height:60vh;overflow:auto}
 .a{border-left:3px solid var(--line);padding:4px 10px;font-size:14px}.a.f{border-color:var(--bad)}.a b{font-weight:500}
@@ -56,6 +57,8 @@ label.ck{display:flex;gap:6px;align-items:center;font-size:14px}
   <div class="row"><button id="start" class="solid">Start call</button><button id="end" disabled>End call and score</button>
    <label class="ck" id="vbox" hidden><input type="checkbox" id="voice" checked> Buyer speaks aloud</label>
    <label class="ck" id="abox" hidden><input type="checkbox" id="auto" checked> Send when I stop talking</label></div>
+  <div class="row" id="microw" hidden><label class="ck">Microphone <select id="dev" style="min-height:36px;max-width:300px;border:1.5px solid var(--ink);background:var(--bg)"></select></label>
+   <span class="lev" aria-hidden="true"><b id="lev"></b></span><span class="small mute" id="heard"></span></div>
   <p class="small mute" id="cstat"></p>
  </div>
  <div><h2>Live audit</h2><div class="stages" id="stages"></div><div class="aud" id="aud"><p class="small mute">Each of your turns is checked here as the call happens: stage reached, compliance flags and a tip.</p></div></div>
@@ -243,27 +246,47 @@ if('speechSynthesis' in window){$('#vbox').hidden=false;speechSynthesis.getVoice
 const SR=window.SpeechRecognition||window.webkitSpeechRecognition;
 if(SR){const rec=new SR();rec.lang='en-IN';rec.continuous=true;rec.interimResults=true;
  /* want = user still wants to talk. Chrome often ends recognition by itself mid-speech, so we keep the words and restart. */
- let base='',interim='',quiet=null,want=false,began=0,quick=0,drop=false;const PAUSE=4000;
+ let base='',interim='',quiet=null,want=false,began=0,quick=0,drop=false,running=false,plain=false;const PAUSE=4000;
  $('#mic').hidden=false;$('#abox').hidden=false;
  const setOn=on=>{$('#mic').dataset.on=on;$('#mic').textContent=on?'Stop':'Speak'};
  const keep=()=>{base=(base+' '+interim).replace(/\s+/g,' ').trim();interim=''};
  const show=()=>{$('#txt').value=(base+' '+interim).replace(/\s+/g,' ').trim()};
- const finish=()=>{want=false;rec.stop()};
+ /* if recognition is between restarts there is nothing to stop, so close it off directly */
+ const finish=()=>{want=false;if(running)rec.stop();else rec.onend()};
+ /* chosen microphone: we open it ourselves, show its level, and hand it to speech recognition */
+ let stream=null,ctx=null,meter=null,opening=0;
+ const closeMic=()=>{opening++;clearInterval(meter);meter=null;if(stream){stream.getTracks().forEach(t=>t.stop());stream=null}if(ctx){ctx.close();ctx=null}$('#lev').style.width='0';$('#heard').textContent=''};
+ const devs=async()=>{const all=(await navigator.mediaDevices.enumerateDevices()).filter(d=>d.kind==='audioinput'&&d.label&&d.deviceId!=='default'&&d.deviceId!=='communications');if(!all.length)return;
+  const sel=$('#dev');let saved='';try{saved=localStorage.getItem('mic')||''}catch(e){}
+  const cur=all.find(d=>d.label===(sel.selectedOptions[0]?.dataset.l||saved))||all.find(d=>/headset|headphone|earphone|airpod|buds|epos|jabra|plantronics|poly/i.test(d.label))||all[0];
+  sel.innerHTML=all.map(d=>`<option value="${esc(d.deviceId)}" data-l="${esc(d.label)}">${esc(d.label)}</option>`).join('');sel.value=cur.deviceId;$('#microw').hidden=false};
+ const openMic=async()=>{closeMic();const my=opening;let st=null;
+  if($('#dev').options.length===0){st=await navigator.mediaDevices.getUserMedia({audio:true});await devs();st.getTracks().forEach(t=>t.stop());if(my!==opening)return}
+  const id=$('#dev').value;st=await navigator.mediaDevices.getUserMedia({audio:id?{deviceId:{exact:id}}:true});
+  if(my!==opening){st.getTracks().forEach(t=>t.stop());return}
+  stream=st;ctx=new AudioContext();const an=ctx.createAnalyser();an.fftSize=2048;ctx.createMediaStreamSource(st).connect(an);const buf=new Float32Array(2048);let last=Date.now();
+  meter=setInterval(()=>{an.getFloatTimeDomainData(buf);let p=0;for(const v of buf)p=Math.max(p,Math.abs(v));$('#lev').style.width=Math.min(100,Math.round(p*250))+'%';if(p>.03)last=Date.now();
+   $('#heard').textContent=Date.now()-last>5000?'No voice heard on this microphone. Check mute, or choose another.':''},100)};
+ const listen=()=>{const tr=stream&&stream.getAudioTracks()[0];try{if(tr&&!plain&&tr.readyState==='live')rec.start(tr);else rec.start()}catch(e){if(running)return;plain=true;try{rec.start()}catch(e2){want=false;setOn(false);closeMic();$('#cstat').textContent='Could not start listening. Click Speak to try again, or type instead.'}}};
+ $('#dev').onchange=()=>{const l=$('#dev').selectedOptions[0].dataset.l;try{localStorage.setItem('mic',l)}catch(e){}
+  if(want){openMic().then(()=>{if(!want)return;if(running)rec.stop();else listen()}).catch(()=>{$('#cstat').textContent='Could not open that microphone. Choose another.'})}};
+ if(navigator.mediaDevices)devs().catch(()=>{});
  rec.onresult=e=>{if(drop)return;interim='';for(let i=e.resultIndex;i<e.results.length;i++){const r=e.results[i];if(r.isFinal)base=(base+' '+r[0].transcript).trim();else interim+=r[0].transcript}
   show();clearTimeout(quiet);if($('#auto').checked)quiet=setTimeout(()=>{if($('#auto').checked){autoSend=true;finish()}},PAUSE)};
  let autoSend=false;
- rec.onstart=()=>{began=Date.now();setOn(true)};
- rec.onend=()=>{if(drop){drop=false;base=interim='';setOn(false);return}
+ rec.onstart=()=>{running=true;began=Date.now();setOn(true)};
+ rec.onend=()=>{running=false;if(drop){drop=false;base=interim='';setOn(false);return}
   if(interim){keep();show()}
-  if(want&&live){quick=Date.now()-began<500?quick+1:0;if(quick<3){setTimeout(()=>{if(want&&live)try{rec.start()}catch(e){}},150);return}
+  if(want&&live){quick=Date.now()-began<500?quick+1:0;if(quick<3){setTimeout(()=>{if(want&&live&&!running)listen()},150);return}
    $('#cstat').textContent='The microphone keeps stopping. Click Speak to try again, or type instead.'}
-  want=false;setOn(false);clearTimeout(quiet);
+  want=false;setOn(false);closeMic();clearTimeout(quiet);
   if(autoSend&&base&&live){autoSend=false;$('#send').click()}autoSend=false};
  rec.onerror=e=>{const m={'not-allowed':'Microphone blocked – allow it in the browser, or type instead.','service-not-allowed':'Microphone blocked – allow it in the browser, or type instead.','audio-capture':'No microphone found – check your headset, or type instead.','network':'Speech recognition lost its connection. Click Speak to try again, or type instead.'}[e.error];
   if(m){want=false;$('#cstat').textContent=m}};
  $('#txt').addEventListener('input',()=>{base=$('#txt').value;interim='';clearTimeout(quiet)});
- startMic=()=>{if(!live||want||$('#mic').dataset.on==='true')return;tts&&tts.stop();base=$('#txt').value.trim();interim='';quick=0;want=true;try{rec.start()}catch(e){want=false}};
- stopMic=()=>{clearTimeout(quiet);want=false;autoSend=false;if($('#mic').dataset.on==='true'){drop=true;setOn(false);rec.abort()}};
- $('#mic').onclick=()=>{if($('#mic').dataset.on==='true'){clearTimeout(quiet);want=false;autoSend=$('#auto').checked;rec.stop();return}if(!live){$('#cstat').textContent='Start the call first.';return}startMic()}}
+ startMic=()=>{if(!live||want||$('#mic').dataset.on==='true')return;tts&&tts.stop();base=$('#txt').value.trim();interim='';quick=0;want=true;setOn(true);
+  openMic().catch(e=>{if(e&&e.name==='NotAllowedError')throw e}).then(()=>{if(want&&live&&!running)listen()}).catch(()=>{want=false;setOn(false);$('#cstat').textContent='Microphone blocked – allow it in the browser, or type instead.'})};
+ stopMic=()=>{clearTimeout(quiet);want=false;autoSend=false;closeMic();setOn(false);base=interim='';if(running){drop=true;rec.abort()}};
+ $('#mic').onclick=()=>{if($('#mic').dataset.on==='true'){clearTimeout(quiet);autoSend=$('#auto').checked;finish();return}if(!live){$('#cstat').textContent='Start the call first.';return}startMic()}}
 }
 </script></body></html>
