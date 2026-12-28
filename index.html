@@ -246,9 +246,19 @@ $('#me').onchange=()=>{try{localStorage.setItem('ism-name',me())}catch(e){}};
 plist();brief();stages();
 if(!sample)$('#cstat').textContent='The AI buyer is not connected yet: paste your Apps Script URL into CFG at the top of the script. The quiz works without it.';
 if('speechSynthesis' in window){$('#vbox').hidden=false;speechSynthesis.getVoices();
- tts={speak(t){return new Promise((res,rej)=>{speechSynthesis.cancel();const u=new SpeechSynthesisUtterance(t),v=speechSynthesis.getVoices();
-  u.voice=v.find(x=>x.lang==='en-IN')||v.find(x=>/^en[-_]GB/.test(x.lang))||v.find(x=>/^en/.test(x.lang))||null;u.lang=u.voice?u.voice.lang:'en-IN';u.onend=res;u.onerror=rej;speechSynthesis.speak(u)})},
-  stop(){speechSynthesis.cancel()}}}
+ /* Indian English only: never fall back to a British or American voice. Match the buyer's gender, prefer natural-sounding voices. */
+ const WOMEN=['priya','sneha','meera','deepa'],F=/heera|neerja|veena|aashi|ananya|kavya|isha|sangeeta|female/i,M=/ravi|prabhat|rishi|aarav|kunal|rehaan|\bmale/i;
+ const indian=()=>speechSynthesis.getVoices().filter(v=>/^en[-_]IN/i.test(v.lang));
+ /* Chrome loads its voice list late, so wait briefly for it */
+ const ready=async()=>{for(let i=0;i<20&&!indian().length;i++)await new Promise(r=>setTimeout(r,100));return indian()};
+ const pick=(vs,woman)=>{const n=v=>((woman?F:M).test(v.name)?4:(woman?M:F).test(v.name)?0:2)+(/natural/i.test(v.name)?1:0);return [...vs].sort((x,y)=>n(y)-n(x))[0]};
+ let say=0;
+ tts={async speak(t){const my=++say,woman=WOMEN.includes(P.id);speechSynthesis.cancel();const vs=await ready();if(my!==say)throw new Error('stopped');
+  if(!vs.length){$('#cstat').textContent='No Indian English voice on this device, so the buyer\'s replies are text only. Add "English (India)" in your device\'s speech settings, or use Microsoft Edge.';return}
+  const v=pick(vs,woman),u=new SpeechSynthesisUtterance(t);u.voice=v;u.lang='en-IN';
+  if((woman?M:F).test(v.name))u.pitch=woman?1.3:.7;
+  return new Promise((res,rej)=>{u.onend=res;u.onerror=rej;speechSynthesis.speak(u)})},
+  stop(){say++;speechSynthesis.cancel()}}}
 const SR=window.SpeechRecognition||window.webkitSpeechRecognition;
 if(SR){const rec=new SR();rec.lang='en-IN';rec.continuous=true;rec.interimResults=true;
  /* want = user still wants to talk. Chrome often ends recognition by itself mid-speech, so we keep the words and restart. */
@@ -287,7 +297,7 @@ if(SR){const rec=new SR();rec.lang='en-IN';rec.continuous=true;rec.interimResult
    $('#cstat').textContent='The microphone keeps stopping. Click Speak to try again, or type instead.'}
   want=false;setOn(false);closeMic();clearTimeout(quiet);
   if(autoSend&&base&&live){autoSend=false;$('#send').click()}autoSend=false};
- rec.onerror=e=>{const m={'not-allowed':'Microphone blocked – allow it in the browser, or type instead.','service-not-allowed':'Microphone blocked – allow it in the browser, or type instead.','audio-capture':'No microphone found – check your headset, or type instead.','network':'Speech recognition lost its connection. Click Speak to try again, or type instead.'}[e.error];
+ rec.onerror=e=>{const m={'not-allowed':'Microphone blocked – allow it in the browser, or type instead.','service-not-allowed':'Microphone blocked – allow it in the browser, or type instead.','audio-capture':'No microphone found – check your headset, or type instead.','language-not-supported':'This browser cannot recognise Indian English. Use Chrome or Edge, or type instead.','network':'Speech recognition lost its connection. Click Speak to try again, or type instead.'}[e.error];
   if(m){want=false;$('#cstat').textContent=m}};
  $('#txt').addEventListener('input',()=>{base=$('#txt').value;interim='';clearTimeout(quiet)});
  startMic=()=>{if(!live||want||$('#mic').dataset.on==='true')return;tts&&tts.stop();base=$('#txt').value.trim();interim='';quick=0;want=true;setOn(true);
