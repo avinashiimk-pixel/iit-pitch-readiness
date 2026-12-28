@@ -115,7 +115,7 @@ function plist(){$('#plist').innerHTML=D.personas.map(p=>`<button data-id="${p.i
 function brief(){$('#brief').innerHTML=`<h3>${esc(P.name)} · ${esc(P.role)}</h3><p class="mute">Interested in: ${esc(P.program)}</p><p class="small"><b>Lead source:</b> ${esc(P.source)}</p><p class="small"><b>You lead this call:</b> introduce yourself, understand their work and goal, recommend a program that fits, then agree a dated next step.</p>`;
  $('#log').innerHTML='';$('#score').hidden=true}
 function stages(){$('#stages').innerHTML=STG.map(s=>`<span class="${reached.has(s)?'on':''}">${s}</span>`).join('')}
-function add(who,text){const d=document.createElement('div');d.className='m '+(who==='ISM'?'ism':'');const s=document.createElement('small');s.textContent=who==='ISM'?'You':P.name.split(' ')[0];d.append(s,document.createTextNode(text));$('#log').append(d);$('#log').scrollTop=1e6}
+function add(who,text){const d=document.createElement('div');d.className='m '+(who==='ISM'?'ism':'');const s=document.createElement('small');s.textContent=who==='ISM'?'You':P.name.split(' ')[0];d.append(s,document.createTextNode(text));$('#log').append(d);$('#log').scrollTop=1e6;return d}
 const facts=D.facts;
 const PITCHED=["Recommend","Credibility & outcomes","Screening","Price & payment","Next step"];
 /* objections open up only after the ISM has started recommending, or after 6 ISM turns */
@@ -136,12 +136,45 @@ You are ALSO a silent auditor of the ISM's latest turn, using these approved fac
 ${facts}
 Return ONLY JSON: {"reply":"your spoken reply","mood":"warmer|same|cooler","stage":"one of ${STG.join(', ')}","flag":null or "short description of a compliance breach in the ISM's latest turn","tip":"one coaching tip on the ISM's latest turn, max 15 words"}`}
 function transcript(){return T.map(t=>(t.r==='ISM'?'ISM: ':'BUYER: ')+t.t).join('\n')}
+/* ---------- clean-up of misheard speech (spoken turns only; typed text is never changed) ---------- */
+let spoken=false;
+/* 1. fixed list: names the browser keeps getting wrong. Add new ones here as [what it hears, what it should be]. */
+const NAMES=[
+ [/(?<!\b(?:you|we|they|i|he|she|can|could|will|would|to|and|just|not|may|might|should|'ll)\s)\b(?:simply|simple|simpli|simpley)[\s-]?(?:learn|learned|lawn|loan)\b/gi,'Simplilearn'],
+ [/\bi[\s.]+i[\s.]+t\b\.?/gi,'IIT'],[/\b(?:double i t|eye eye tea|i it)\b/gi,'IIT'],
+ [/\b(?:can ?pur|kan pur|khanpur|kanpoor|can poor|caan pur)\b/gi,'Kanpur'],
+ [/\b(?:pra ?var ?tak|praval ?tak|prawar ?tak|pravar ?thak|pravartek|parvartak|parvar tak)\b/gi,'Pravartak'],
+ [/\bIIT ?m\b/gi,'IITM'],[/\bb[\s.]+h[\s.]+u\b\.?/gi,'BHU'],
+ [/\b(?:gen|jen|zen) ?a\.? ?i\b\.?/gi,'GenAI'],[/\b(?:genie|jenny|jenna) (?:ai|i)\b/gi,'GenAI'],
+ [/\b(?:agent tick|a gentic|agentik|a genetic|agent ik) a\.? ?i\b/gi,'agentic AI'],
+ [/\bai (?:power|powered) data (?:and text|and i'?ll text|analytic|antics)\b/gi,'AI-Powered Data Analytics'],
+ [/\bdata (?:and text|and i'?ll text|antics|analytic|and analytics)\b/gi,'Data Analytics'],[/\bai data ?matics\b/gi,'AI Data Analytics'],
+ [/\bai (?:and|n) (?:ml|email|m l)\b/gi,'AI & ML'],[/\bno[\s-](?:cost|cast|cause|course) e\.? ?m\.? ?i\b\.?/gi,'no-cost EMI'],[/\be[\s.]+m[\s.]+i\b\.?/gi,'EMI'],
+ [/\bjob (?:assist|assistant|a sist) plus\b/gi,'JobAssist Plus']];
+const fixNames=t=>NAMES.reduce((x,[a,b])=>x.replace(a,b),t);
+/* 2. context: the AI buyer also returns what the ISM most likely said. Accept it only if nothing that affects the score moved. */
+const NUM='zero one two three four five six seven eight nine ten eleven twelve thirteen fourteen fifteen sixteen seventeen eighteen nineteen twenty thirty forty fifty sixty seventy eighty ninety hundred thousand lakh lakhs crore'.split(' ');
+const KEY=new RegExp('\\d+|\\b(?:'+NUM.join('|')+'|simplilearn|iitm?|kanpur|bhu|pravartak|madras|roorkee|patna|emeritus|masai|guarantee\\w*|promise\\w*|assur\\w*|assistance|degree|diploma|certificate\\w*|alumni|scholarship|discount|refund\\w*|emi|gst|free|only|today|tomorrow|monday|tuesday|wednesday|thursday|friday|saturday|sunday)\\b','gi');
+/* can / can't is often misheard, so a changed negative is allowed, but not in a turn that makes a claim */
+const NEG=/\b(?:no|not|never|cannot|without)\b|n['’]t\b/gi,CLAIM=/guarantee|promise|assur|refund|\bjobs?\b|placement|placed|hike|salary|degree|diploma|certificate|free|fee|price|cost|discount|scholarship|deadline|coding/i;
+const negs=t=>(t.match(NEG)||[]).length;
+const keys=t=>(t.replace(/,(?=\d)/g,'').match(KEY)||[]).map(x=>x.toLowerCase().replace('’',"'")).sort().join('|');
+function safeFix(raw,h){if(typeof h!=='string')return null;h=h.trim();const n=raw.split(/\s+/).length,m=h.split(/\s+/).length;
+ return h&&h!==raw&&m<=n*1.25+2&&m>=n*.7-2&&keys(raw)===keys(h)&&(negs(raw)===negs(h)||!CLAIM.test(raw+' '+h))?h:null}
+const HEAR=`
+SPEECH CLEAN-UP: The ISM's latest turn was typed by speech recognition from an Indian English speaker (Hindi words may be mixed in), so some words are misheard. First work out what they most likely said from the call so far, the program and similar-sounding words, and put it in "heard".
+- Replace only words that do not fit and sound like something that does, and add punctuation. Example: "I can't take you to the brochure" -> "I can take you through the brochure".
+- Keep everything else, including repetitions, fillers, grammar slips and weak phrasing. This is a sales test: never improve the pitch, never add a fact, name, question or price they did not say, and never correct a wrong claim, number, institute or promise.
+- If a part is still unclear, leave it as it is.
+Reply to, and audit, the "heard" version. Never criticise the ISM for misheard words. Never raise a compliance flag that rests only on a word you changed. If you cannot make out the main point, ask them politely to repeat it.`;
 function parseJ(s){try{return JSON.parse(s)}catch(e){const m=String(s).match(/\{[\s\S]*\}/);if(m)try{return JSON.parse(m[0])}catch(e){}return null}}
-async function turn(text){
+async function turn(text,sp){
  if(busy||!sample)return;busy=true;$('#send').disabled=true;$('#cstat').textContent=P.name.split(' ')[0]+' is thinking…';
- if(text){T.push({r:'ISM',t:text});add('ISM',text)}
- const inp=buyerPrompt()+'\n\nCALL SO FAR:\n'+(transcript()||'(call just connected; the ISM has not spoken yet)')+'\n\nWrite the buyer\'s next reply.';
+ const said=sp?fixNames(text):text;let bub=null;
+ if(text){T.push({r:'ISM',t:said,sp});bub=add('ISM',said);if(sp&&said!==text)bub.title='Microphone heard: '+text}
+ const inp=buyerPrompt()+(sp?HEAR+'\nAdd "heard" as the FIRST key of the JSON: {"heard":"the ISM\'s latest turn, cleaned up", ...the keys above}':'')+'\n\nCALL SO FAR:\n'+(transcript()||'(call just connected; the ISM has not spoken yet)')+'\n\nWrite the buyer\'s next reply.';
  try{const r=await sample(inp,{modelTier:'default',cache:false});const j=parseJ(r.text)||{reply:r.text};
+  const h=sp&&safeFix(said,j.heard);if(h){T[T.length-1].t=h;bub.lastChild.data=h;bub.title='Microphone heard: '+text}
   T.push({r:'BUYER',t:j.reply});add('BUYER',j.reply);
   if(text&&j.stage){reached.add(j.stage);stages();audits.push(j);const a=document.createElement('div');a.className='a'+(j.flag?' f':'');
    a.innerHTML=`<b>${esc(j.stage)}</b> · buyer ${esc(j.mood||'same')}<br>${j.flag?'<span class="fail">Flag: '+esc(j.flag)+'</span><br>':''}${esc(j.tip||'')}`;
@@ -149,14 +182,14 @@ async function turn(text){
   if(tts&&$('#voice').checked)tts.speak(j.reply).then(()=>{if(live&&$('#auto').checked&&startMic)startMic()}).catch(()=>{});
   else if(live&&$('#auto').checked&&startMic)startMic();
   $('#cstat').textContent='';
- }catch(e){$('#cstat').textContent=e&&e.code==='rate_limited'?'Too many requests – wait a moment and send again.':'Could not reach the AI buyer ('+((e&&(e.message||e.code))||'unknown')+'). Your words are back in the box – press Send again.';if(text&&T.length&&T[T.length-1].r==='ISM'){T.pop();$('#log').lastElementChild.remove();$('#txt').value=text}}
+ }catch(e){$('#cstat').textContent=e&&e.code==='rate_limited'?'Too many requests – wait a moment and send again.':'Could not reach the AI buyer ('+((e&&(e.message||e.code))||'unknown')+'). Your words are back in the box – press Send again.';if(text&&T.length&&T[T.length-1].r==='ISM'){T.pop();$('#log').lastElementChild.remove();$('#txt').value=text;spoken=!!sp}}
  busy=false;$('#send').disabled=false;$('#txt').focus()}
 $('#start').onclick=()=>{if(!me()){$('#cstat').textContent='Enter your name at the top first.';$('#me').focus();return}if(!sample){$('#cstat').textContent='The AI buyer is not connected: the Apps Script URL is missing.';return}
- T=[];audits=[];reached=new Set();stages();brief();$('#aud').innerHTML='<p class="small mute">Waiting for your first turn…</p>';live=true;$('#start').disabled=true;$('#end').disabled=false;
+ T=[];audits=[];spoken=false;reached=new Set();stages();brief();$('#aud').innerHTML='<p class="small mute">Waiting for your first turn…</p>';live=true;$('#start').disabled=true;$('#end').disabled=false;
  T.push({r:'BUYER',t:P.pickup});add('BUYER',P.pickup);$('#cstat').textContent='Call connected. You lead: introduce yourself.';$('#txt').focus();
  const go=()=>{if(live&&$('#auto').checked&&startMic)startMic()};
  if(tts&&$('#voice').checked)tts.speak(P.pickup).then(go).catch(()=>{});else go()};
-$('#send').onclick=()=>{const v=$('#txt').value.trim();if(!v||!live)return;if(busy)return;stopMic&&stopMic();$('#txt').value='';turn(v)};
+$('#send').onclick=()=>{const v=$('#txt').value.trim();if(!v||!live)return;if(busy)return;const sp=spoken;stopMic&&stopMic();$('#txt').value='';spoken=false;turn(v,sp)};
 $('#txt').addEventListener('keydown',e=>{if(e.key==='Enter'&&!e.shiftKey){e.preventDefault();$('#send').click()}});
 $('#end').onclick=async()=>{if(!live||busy)return;live=false;stopMic&&stopMic();$('#end').disabled=true;tts&&tts.stop&&tts.stop();
  const S=$('#score');S.hidden=false;S.innerHTML='<p class="mute">Scoring the call against the rubric…</p>';S.scrollIntoView({behavior:'smooth'});
@@ -164,7 +197,7 @@ $('#end').onclick=async()=>{if(!live||busy)return;live=false;stopMic&&stopMic();
 RUBRIC (score each part 1–5, or null if it genuinely did not apply): ${RUB.map(r=>r[0]+' ('+r[1]+')').join(', ')}. Close includes the referral/group ask. Judge two-way conversation, not length. The ISM is expected to LEAD: open the call, understand the buyer's work, goal and constraints, and only then recommend. Mark Discovery down if they pitched before asking. Use null for Objections if the buyer raised none.
 APPROVED FACTS AND COMPLIANCE RULES:
 ${facts}
-The buyer was: ${P.name}, ${P.role}, interested in ${P.program}. Hidden facts a good ISM would uncover: ${P.hidden.join(' ')} What winning looks like: ${P.win}
+The buyer was: ${P.name}, ${P.role}, interested in ${P.program}. Hidden facts a good ISM would uncover: ${P.hidden.join(' ')} What winning looks like: ${P.win}${T.some(t=>t.sp)?'\nThe ISM lines came from speech recognition. Do not mark down leftover misheard words or missing punctuation, but never assume the ISM said something that is not there.':''}
 TRANSCRIPT:
 ${transcript()}
 Return ONLY JSON: {"parts":[{"name":"...","score":1-5 or null,"note":"one line of evidence"}] (all 7 in order),"compliance":[{"rule":"...","status":"pass|fail","evidence":"..."}] (the 5 rules: Simplilearn named; outcomes framed as alumni results; price at or above floor and consistent; pressure appropriate; certificate described honestly),"hidden_found":["..."],"strengths":["2-3 items"],"fixes":["2-3 specific fixes"],"better_line":"one line the ISM should have said, at the moment it mattered most"}`;
@@ -287,7 +320,7 @@ if(SR){const rec=new SR();rec.lang='en-IN';rec.continuous=true;rec.interimResult
  $('#dev').onchange=()=>{const l=$('#dev').selectedOptions[0].dataset.l;try{localStorage.setItem('mic',l)}catch(e){}
   if(want){openMic().then(()=>{if(!want)return;if(running)rec.stop();else listen()}).catch(()=>{$('#cstat').textContent='Could not open that microphone. Choose another.'})}};
  if(navigator.mediaDevices)devs().catch(()=>{});
- rec.onresult=e=>{if(drop)return;interim='';for(let i=e.resultIndex;i<e.results.length;i++){const r=e.results[i];if(r.isFinal)base=(base+' '+r[0].transcript).trim();else interim+=r[0].transcript}
+ rec.onresult=e=>{if(drop)return;spoken=true;interim='';for(let i=e.resultIndex;i<e.results.length;i++){const r=e.results[i];if(r.isFinal)base=(base+' '+r[0].transcript).trim();else interim+=r[0].transcript}
   show();clearTimeout(quiet);if($('#auto').checked)quiet=setTimeout(()=>{if($('#auto').checked){autoSend=true;finish()}},PAUSE)};
  let autoSend=false;
  rec.onstart=()=>{running=true;began=Date.now();setOn(true)};
@@ -299,7 +332,7 @@ if(SR){const rec=new SR();rec.lang='en-IN';rec.continuous=true;rec.interimResult
   if(autoSend&&base&&live){autoSend=false;$('#send').click()}autoSend=false};
  rec.onerror=e=>{const m={'not-allowed':'Microphone blocked – allow it in the browser, or type instead.','service-not-allowed':'Microphone blocked – allow it in the browser, or type instead.','audio-capture':'No microphone found – check your headset, or type instead.','language-not-supported':'This browser cannot recognise Indian English. Use Chrome or Edge, or type instead.','network':'Speech recognition lost its connection. Click Speak to try again, or type instead.'}[e.error];
   if(m){want=false;$('#cstat').textContent=m}};
- $('#txt').addEventListener('input',()=>{base=$('#txt').value;interim='';clearTimeout(quiet)});
+ $('#txt').addEventListener('input',()=>{base=$('#txt').value;if(!base.trim())spoken=false;interim='';clearTimeout(quiet)});
  startMic=()=>{if(!live||want||$('#mic').dataset.on==='true')return;tts&&tts.stop();base=$('#txt').value.trim();interim='';quick=0;want=true;setOn(true);
   openMic().catch(e=>{if(e&&e.name==='NotAllowedError')throw e}).then(()=>{if(want&&live&&!running)listen()}).catch(()=>{want=false;setOn(false);$('#cstat').textContent='Microphone blocked – allow it in the browser, or type instead.'})};
  stopMic=()=>{clearTimeout(quiet);want=false;autoSend=false;closeMic();setOn(false);base=interim='';if(running){drop=true;rec.abort()}};
