@@ -137,7 +137,7 @@ ${facts}
 Return ONLY JSON: {"reply":"your spoken reply","mood":"warmer|same|cooler","stage":"one of ${STG.join(', ')}","flag":null or "short description of a compliance breach in the ISM's latest turn","tip":"one coaching tip on the ISM's latest turn, max 15 words"}`}
 function transcript(){return T.map(t=>(t.r==='ISM'?'ISM: ':'BUYER: ')+t.t).join('\n')}
 /* ---------- clean-up of misheard speech (spoken turns only; typed text is never changed) ---------- */
-let spoken=false;
+let spoken=false,takeClip=()=>null;
 /* 1. fixed list: names the browser keeps getting wrong. Add new ones here as [what it hears, what it should be]. */
 const NAMES=[
  [/(?<!\b(?:you|we|they|i|he|she|can|could|will|would|to|and|just|not|may|might|should|'ll)\s)\b(?:simply|simple|simpli|simpley)[\s-]?(?:learn|learned|lawn|loan)\b/gi,'Simplilearn'],
@@ -168,10 +168,15 @@ SPEECH CLEAN-UP: The ISM's latest turn was typed by speech recognition from an I
 - If a part is still unclear, leave it as it is.
 Reply to, and audit, the "heard" version. Never criticise the ISM for misheard words. Never raise a compliance flag that rests only on a word you changed. If you cannot make out the main point, ask them politely to repeat it.`;
 function parseJ(s){try{return JSON.parse(s)}catch(e){const m=String(s).match(/\{[\s\S]*\}/);if(m)try{return JSON.parse(m[0])}catch(e){}return null}}
-async function turn(text,sp){
+async function turn(text,sp,clip){
  if(busy||!sample)return;busy=true;$('#send').disabled=true;$('#cstat').textContent=P.name.split(' ')[0]+' is thinking…';
- const said=sp?fixNames(text):text;let bub=null;
- if(text){T.push({r:'ISM',t:said,sp});bub=add('ISM',said);if(sp&&said!==text)bub.title='Microphone heard: '+text}
+ let said=sp?fixNames(text):text,bub=null;
+ if(text||clip){T.push({r:'ISM',t:said,sp});bub=add('ISM',said||'…')}
+ if(clip){$('#cstat').textContent='Checking what you said…';const w=await hear(clip,text);
+  if(w){text=w;said=fixNames(w);T[T.length-1].t=said;bub.lastChild.data=said}
+  else if(!text){T.pop();bub.remove();busy=false;$('#send').disabled=false;$('#cstat').textContent='Could not make that out. Click Speak and say it again, or type instead.';return}
+  $('#cstat').textContent=P.name.split(' ')[0]+' is thinking…'}
+ if(bub&&sp&&said!==text)bub.title='Microphone heard: '+text;
  const inp=buyerPrompt()+(sp?HEAR+'\nAdd "heard" as the FIRST key of the JSON: {"heard":"the ISM\'s latest turn, cleaned up", ...the keys above}':'')+'\n\nCALL SO FAR:\n'+(transcript()||'(call just connected; the ISM has not spoken yet)')+'\n\nWrite the buyer\'s next reply.';
  try{const r=await sample(inp,{modelTier:'default',cache:false});const j=parseJ(r.text)||{reply:r.text};
   const h=sp&&safeFix(said,j.heard);if(h){T[T.length-1].t=h;bub.lastChild.data=h;bub.title='Microphone heard: '+text}
@@ -189,9 +194,9 @@ $('#start').onclick=()=>{if(!me()){$('#cstat').textContent='Enter your name at t
  T.push({r:'BUYER',t:P.pickup});add('BUYER',P.pickup);$('#cstat').textContent='Call connected. You lead: introduce yourself.';$('#txt').focus();
  const go=()=>{if(live&&$('#auto').checked&&startMic)startMic()};
  if(tts&&$('#voice').checked)tts.speak(P.pickup).then(go).catch(()=>{});else go()};
-$('#send').onclick=()=>{const v=$('#txt').value.trim();if(!v||!live)return;if(busy)return;const sp=spoken;stopMic&&stopMic();$('#txt').value='';spoken=false;turn(v,sp)};
+$('#send').onclick=()=>{const v=$('#txt').value.trim();if(!v||!live)return;if(busy)return;const sp=spoken;stopMic&&stopMic();const c=sp?takeClip():null;$('#txt').value='';spoken=false;turn(v,sp,c)};
 $('#txt').addEventListener('keydown',e=>{if(e.key==='Enter'&&!e.shiftKey){e.preventDefault();$('#send').click()}});
-$('#end').onclick=async()=>{if(!live||busy)return;live=false;stopMic&&stopMic();$('#end').disabled=true;tts&&tts.stop&&tts.stop();
+$('#end').onclick=async()=>{if(!live||busy)return;live=false;stopMic&&stopMic();$('#end').disabled=true;$('#cstat').textContent='';tts&&tts.stop&&tts.stop();
  const S=$('#score');S.hidden=false;S.innerHTML='<p class="mute">Scoring the call against the rubric…</p>';S.scrollIntoView({behavior:'smooth'});
  const inp=`You are a strict but fair sales-call auditor for Simplilearn's IIT AI programs. Score this MOCK first call by an ISM against the rubric.
 RUBRIC (score each part 1–5, or null if it genuinely did not apply): ${RUB.map(r=>r[0]+' ('+r[1]+')').join(', ')}. Close includes the referral/group ask. Judge two-way conversation, not length. The ISM is expected to LEAD: open the call, understand the buyer's work, goal and constraints, and only then recommend. Mark Discovery down if they pitched before asking. Use null for Objections if the buyer raised none.
@@ -261,6 +266,18 @@ if(CFG.api.startsWith('https://'))sample=async(inp,o)=>{const go=()=>api('ask',{
   else if(busyAI(e)&&i<3){$('#cstat').textContent='The AI is busy – retrying ('+(i+1)+' of 3)…';await wait([2000,4000,8000][i++])}
   else if(busyAI(e))throw{code:'busy',message:'Google\'s AI is overloaded right now, wait a minute'};
   else throw e}}};
+/* ---------- Groq Whisper (via Apps Script): re-hears each spoken turn. If it is off, slow or over its limit, the browser's own text is used. ---------- */
+let wOff=0;const wOK=()=>Date.now()>wOff&&CFG.api.startsWith('https://')&&'MediaRecorder' in window;
+const count=t=>t.split(/\s+/).filter(Boolean).length;
+async function hear(clip,text){if(!wOK())return null;
+ try{const b=await clip;if(!b||b.size<1500)return null;
+  const audio=await new Promise((res,rej)=>{const f=new FileReader();f.onload=()=>res(String(f.result).split(',')[1]);f.onerror=rej;f.readAsDataURL(b)});
+  const last=[...T].reverse().find(t=>t.r==='BUYER');
+  const j=await Promise.race([api('hear',{audio,mime:b.type.split(';')[0],context:last?last.t:''}),wait(12000).then(()=>{throw{message:'slow'}})]);
+  const w=String(j.text||'').replace(/\s+/g,' ').trim();
+  /* far fewer words than the browser heard means part of the audio was lost: keep the browser's text */
+  return w&&count(w)>=count(text||'')*.5?w:null}
+ catch(e){const m=String(e&&e.message||'');wOff=Date.now()+(/stt_limit/.test(m)?120000:/stt_off|unknown action/i.test(m)?864e5:0);return null}}
 async function save(r){try{await api('save',{record:{...r,name:me()}});return true}catch(e){return false}}
 let resRows=[];
 async function loadRes(){const code=$('#code').value.trim();if(!code){$('#rows').innerHTML='<tr><td colspan="6" class="mute">Enter the ABM code to see results.</td></tr>';return}
@@ -303,10 +320,20 @@ if(SR){const rec=new SR();rec.lang='en-IN';rec.continuous=true;rec.interimResult
  const keep=()=>{base=(base+' '+interim).replace(/\s+/g,' ').trim();interim=''};
  const show=()=>{$('#txt').value=(base+' '+interim).replace(/\s+/g,' ').trim()};
  /* if recognition is between restarts there is nothing to stop, so close it off directly */
- const finish=()=>{want=false;if(running)rec.stop();else rec.onend()};
+ const finish=()=>{if(solo){soloEnd();return}want=false;if(running)rec.stop();else rec.onend()};
  /* chosen microphone: we open it ourselves, show its level, and hand it to speech recognition */
  let stream=null,ctx=null,meter=null,opening=0;
- const closeMic=()=>{opening++;clearInterval(meter);meter=null;if(stream){stream.getTracks().forEach(t=>t.stop());stream=null}if(ctx){ctx.close();ctx=null}$('#lev').style.width='0';$('#heard').textContent=''};
+ /* record the same microphone for Whisper. edited = the box holds typed words, so the audio alone would not match it.
+    solo = the browser's recognition failed, so we rely on the recording and detect the pause from the sound level. */
+ let mr=null,clipP=null,edited=false,voiced=false,solo=false;
+ const record=st=>{clipP=null;mr=null;if(!wOK())return;try{const type=['audio/webm;codecs=opus','audio/mp4','audio/ogg;codecs=opus'].find(t=>MediaRecorder.isTypeSupported(t));if(!type)return;
+  const parts=[];mr=new MediaRecorder(st,{mimeType:type,audioBitsPerSecond:32000});mr.ondataavailable=e=>{if(e.data.size)parts.push(e.data)};clipP=new Promise(res=>{mr.onstop=()=>res(new Blob(parts,{type}))});mr.start()}catch(e){mr=null;clipP=null}};
+ takeClip=()=>{const c=edited||!voiced?null:clipP;clipP=null;return c};
+ const soloEnd=()=>{if(!solo)return;solo=false;want=false;setOn(false);closeMic();$('#cstat').textContent='';const text=$('#txt').value.trim(),c=takeClip();
+  if(!live||(!c&&!text))return;
+  if($('#auto').checked){$('#txt').value='';spoken=false;base=interim='';turn(text,true,c)}
+  else if(c){$('#cstat').textContent='Checking what you said…';hear(c,text).then(w=>{$('#cstat').textContent=w||text?'':'Could not make that out. Click Speak and say it again, or type instead.';if(w){$('#txt').value=base=w;spoken=true}})}};
+ const closeMic=()=>{opening++;clearInterval(meter);meter=null;if(mr&&mr.state!=='inactive')mr.stop();if(stream){stream.getTracks().forEach(t=>t.stop());stream=null}if(ctx){ctx.close();ctx=null}$('#lev').style.width='0';$('#heard').textContent=''};
  const devs=async()=>{const all=(await navigator.mediaDevices.enumerateDevices()).filter(d=>d.kind==='audioinput'&&d.label&&d.deviceId!=='default'&&d.deviceId!=='communications');if(!all.length)return;
   const sel=$('#dev');let saved='';try{saved=localStorage.getItem('mic')||''}catch(e){}
   const cur=all.find(d=>d.label===(sel.selectedOptions[0]?.dataset.l||saved))||all.find(d=>/headset|headphone|earphone|airpod|buds|epos|jabra|plantronics|poly/i.test(d.label))||all[0];
@@ -315,8 +342,10 @@ if(SR){const rec=new SR();rec.lang='en-IN';rec.continuous=true;rec.interimResult
   if($('#dev').options.length===0){st=await navigator.mediaDevices.getUserMedia({audio:true});await devs();st.getTracks().forEach(t=>t.stop());if(my!==opening)return}
   const id=$('#dev').value;st=await navigator.mediaDevices.getUserMedia({audio:id?{deviceId:{exact:id}}:true});
   if(my!==opening){st.getTracks().forEach(t=>t.stop());return}
-  stream=st;ctx=new AudioContext();const an=ctx.createAnalyser();an.fftSize=2048;ctx.createMediaStreamSource(st).connect(an);const buf=new Float32Array(2048);let last=Date.now();
-  meter=setInterval(()=>{an.getFloatTimeDomainData(buf);let p=0;for(const v of buf)p=Math.max(p,Math.abs(v));$('#lev').style.width=Math.min(100,Math.round(p*250))+'%';if(p>.03)last=Date.now();
+  if(clipP)edited=true;/* microphone changed mid-turn: the recording is only partial */
+  stream=st;record(st);ctx=new AudioContext();const an=ctx.createAnalyser();an.fftSize=2048;ctx.createMediaStreamSource(st).connect(an);const buf=new Float32Array(2048);let last=Date.now();
+  meter=setInterval(()=>{an.getFloatTimeDomainData(buf);let p=0;for(const v of buf)p=Math.max(p,Math.abs(v));$('#lev').style.width=Math.min(100,Math.round(p*250))+'%';if(p>.03){last=Date.now();voiced=true}
+   if(solo&&voiced&&$('#auto').checked&&Date.now()-last>PAUSE){soloEnd();return}
    $('#heard').textContent=Date.now()-last>5000?'No voice heard on this microphone. Check mute, or choose another.':''},100)};
  const listen=()=>{const tr=stream&&stream.getAudioTracks()[0];try{if(tr&&!plain&&tr.readyState==='live')rec.start(tr);else rec.start()}catch(e){if(running)return;plain=true;try{rec.start()}catch(e2){want=false;setOn(false);closeMic();$('#cstat').textContent='Could not start listening. Click Speak to try again, or type instead.'}}};
  $('#dev').onchange=()=>{const l=$('#dev').selectedOptions[0].dataset.l;try{localStorage.setItem('mic',l)}catch(e){}
@@ -326,18 +355,19 @@ if(SR){const rec=new SR();rec.lang='en-IN';rec.continuous=true;rec.interimResult
   show();clearTimeout(quiet);if($('#auto').checked)quiet=setTimeout(()=>{if($('#auto').checked){autoSend=true;finish()}},PAUSE)};
  let autoSend=false;
  rec.onstart=()=>{running=true;began=Date.now();setOn(true)};
- rec.onend=()=>{running=false;if(drop){drop=false;base=interim='';setOn(false);return}
+ rec.onend=()=>{running=false;if(solo)return;if(drop){drop=false;base=interim='';setOn(false);return}
   if(interim){keep();show()}
   if(want&&live){quick=Date.now()-began<500?quick+1:0;if(quick<3){setTimeout(()=>{if(want&&live&&!running)listen()},150);return}
    $('#cstat').textContent='The microphone keeps stopping. Click Speak to try again, or type instead.'}
   want=false;setOn(false);closeMic();clearTimeout(quiet);
   if(autoSend&&base&&live){autoSend=false;$('#send').click()}autoSend=false};
- rec.onerror=e=>{const m={'not-allowed':'Microphone blocked – allow it in the browser, or type instead.','service-not-allowed':'Microphone blocked – allow it in the browser, or type instead.','audio-capture':'No microphone found – check your headset, or type instead.','language-not-supported':'This browser cannot recognise Indian English. Use Chrome or Edge, or type instead.','network':'Speech recognition lost its connection. Click Speak to try again, or type instead.'}[e.error];
+ rec.onerror=e=>{if(drop)return;if(['network','service-not-allowed','language-not-supported'].includes(e.error)&&want&&mr&&mr.state==='recording'&&wOK()){solo=true;keep();show();clearTimeout(quiet);$('#cstat').textContent='Listening. Your words will appear after you stop.';return}
+  const m={'not-allowed':'Microphone blocked – allow it in the browser, or type instead.','service-not-allowed':'Microphone blocked – allow it in the browser, or type instead.','audio-capture':'No microphone found – check your headset, or type instead.','language-not-supported':'This browser cannot recognise Indian English. Use Chrome or Edge, or type instead.','network':'Speech recognition lost its connection. Click Speak to try again, or type instead.'}[e.error];
   if(m){want=false;$('#cstat').textContent=m}};
- $('#txt').addEventListener('input',()=>{base=$('#txt').value;if(!base.trim())spoken=false;interim='';clearTimeout(quiet)});
- startMic=()=>{if(!live||want||$('#mic').dataset.on==='true')return;tts&&tts.stop();base=$('#txt').value.trim();interim='';quick=0;want=true;setOn(true);
+ $('#txt').addEventListener('input',()=>{base=$('#txt').value;edited=true;if(!base.trim())spoken=false;interim='';clearTimeout(quiet)});
+ startMic=()=>{if(!live||want||$('#mic').dataset.on==='true')return;tts&&tts.stop();base=$('#txt').value.trim();interim='';edited=!!base;voiced=false;solo=false;clipP=null;quick=0;want=true;setOn(true);
   openMic().catch(e=>{if(e&&e.name==='NotAllowedError')throw e}).then(()=>{if(want&&live&&!running)listen()}).catch(()=>{want=false;setOn(false);$('#cstat').textContent='Microphone blocked – allow it in the browser, or type instead.'})};
- stopMic=()=>{clearTimeout(quiet);want=false;autoSend=false;closeMic();setOn(false);base=interim='';if(running){drop=true;rec.abort()}};
+ stopMic=()=>{clearTimeout(quiet);want=false;solo=false;autoSend=false;closeMic();setOn(false);base=interim='';if(running){drop=true;rec.abort()}};
  $('#mic').onclick=()=>{if($('#mic').dataset.on==='true'){clearTimeout(quiet);autoSend=$('#auto').checked;finish();return}if(!live){$('#cstat').textContent='Start the call first.';return}startMic()}}
 }
 </script></body></html>
